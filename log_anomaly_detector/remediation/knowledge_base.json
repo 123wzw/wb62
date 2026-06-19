@@ -1,0 +1,143 @@
+{
+  "version": "1.0",
+  "description": "日志异常修复建议知识库。每条规则用 keywords 匹配异常组的典型日志、level、common_factors。",
+  "rules": [
+    {
+      "id": "brute_force_login",
+      "title": "暴力破解/多次登录失败",
+      "description": "检测到大量登录失败或账号锁定事件，疑似暴力破解或撞库攻击。",
+      "keywords": ["failed login", "brute force", "account locked", "login attempt", "登录失败", "账号锁定", "credential stuffing"],
+      "levels": ["WARNING", "ERROR", "CRITICAL"],
+      "steps": [
+        {"command": "tail -n 200 /var/log/auth.log | grep -i 'failed\\|invalid'", "note": "确认攻击来源IP及尝试账号范围"},
+        {"command": "ufw deny from <攻击IP>", "note": "将可疑IP加入防火墙黑名单（替换<攻击IP>）"},
+        {"command": "fail2ban-client set sshd banip <攻击IP>", "note": "若启用fail2ban可直接封禁"},
+        {"command": "passwd -l <被锁定账号>", "note": "临时锁定高风险账号，事后再排查启用"}
+      ],
+      "references": ["https://owasp.org/www-community/attacks/Brute_force_attack"]
+    },
+    {
+      "id": "database_connection_failures",
+      "title": "数据库连接/超时/死锁问题",
+      "description": "大量数据库连接失败、超时、死锁或熔断器触发，需要检查连接池、慢查询和集群状态。",
+      "keywords": ["database connection", "connection timeout", "deadlock", "circuit breaker", "connection unavailable", "connecting to replica", "数据库", "连接超时", "死锁", "熔断器"],
+      "levels": ["ERROR", "CRITICAL"],
+      "steps": [
+        {"command": "systemctl status mysql postgresql mongod redis", "note": "检查数据库服务是否正常运行"},
+        {"command": "ss -tanp | grep ':3306\\|:5432\\|:27017\\|:6379'", "note": "查看连接数是否耗尽"},
+        {"command": "mysql -e 'SHOW FULL PROCESSLIST'", "note": "MySQL/MariaDB 查看慢查询与锁"},
+        {"command": "psql -c \"SELECT pid, query, state FROM pg_stat_activity WHERE state = 'active';\"", "note": "PostgreSQL 查看活跃查询"},
+        {"command": "tail -n 300 /var/log/mysql/error.log", "note": "查看MySQL错误日志以定位根因"}
+      ],
+      "references": []
+    },
+    {
+      "id": "http_5xx_errors",
+      "title": "HTTP 5xx 服务端错误（500/502/503/504）",
+      "description": "出现大量 5xx 响应，通常表明后端服务异常、网关超时或过载。",
+      "keywords": ["500 internal", "502 bad", "503 service", "504 gateway", "HTTP/1.1\" 500", "HTTP/1.1\" 502", "HTTP/1.1\" 503", "HTTP/1.1\" 504"],
+      "levels": ["ERROR", "WARNING"],
+      "steps": [
+        {"command": "journalctl -u <服务名> -n 200 --no-pager", "note": "检查对应后端服务日志（替换<服务名>）"},
+        {"command": "systemctl status <服务名>", "note": "查看服务状态与OOM等异常退出"},
+        {"command": "free -h && uptime && df -h", "note": "检查内存、负载、磁盘是否耗尽"},
+        {"command": "curl -I http://localhost:<端口>/health", "note": "直接访问本地健康检查端点"}
+      ],
+      "references": []
+    },
+    {
+      "id": "web_attack_scan",
+      "title": "Web 扫描/注入攻击（SQLi/XSS/路径遍历）",
+      "description": "检测到常见的SQL注入、XSS、目录遍历、敏感路径探测等攻击特征。",
+      "keywords": ["union select", "<script>", "../../", "../etc/passwd", "/.env", "/.git", "/wp-admin", "/phpmyadmin", "/xmlrpc", "sqlmap", "nikto"],
+      "levels": ["WARNING", "ERROR"],
+      "steps": [
+        {"command": "tail -n 500 /var/log/nginx/access.log | grep -iE 'sqlmap|nikto|\\.env|\\.git|wp-admin'", "note": "确认攻击源IP与请求特征"},
+        {"command": "nginx -t && systemctl reload nginx", "note": "确认WAF/限流规则已生效"},
+        {"command": "fail2ban-client set nginx-ban-unwanted banip <攻击IP>", "note": "封禁攻击IP"},
+        {"command": "iptables -I INPUT -s <攻击IP>/24 -j DROP", "note": "攻击IP较多时可封禁整段（慎用）"}
+      ],
+      "references": ["https://owasp.org/www-project-top-ten/"]
+    },
+    {
+      "id": "disk_space_issue",
+      "title": "磁盘空间或inode耗尽",
+      "description": "磁盘满或inode耗尽，需要清理日志/缓存并排查异常增长的目录。",
+      "keywords": ["no space left", "disk full", "no more space", "inodes", "ENOSPC", "磁盘", "空间不足"],
+      "levels": ["ERROR", "CRITICAL"],
+      "steps": [
+        {"command": "df -h && df -i", "note": "查看容量与inode使用率"},
+        {"command": "du -sh /* 2>/dev/null | sort -hr | head -20", "note": "定位大目录"},
+        {"command": "journalctl --vacuum-time=3d", "note": "清理systemd日志（保留3天）"},
+        {"command": "find /var/log -type f -name '*.log' -size +100M -exec ls -lh {} \\;", "note": "定位超大日志文件"}
+      ],
+      "references": []
+    },
+    {
+      "id": "oom_memory",
+      "title": "内存不足/OOM Kill",
+      "description": "系统出现内存耗尽或OOM Killer触发，需要排查泄漏或扩容。",
+      "keywords": ["out of memory", "oom-killer", "killed process", "内存不足", "OOM"],
+      "levels": ["ERROR", "CRITICAL"],
+      "steps": [
+        {"command": "dmesg -T | grep -i 'oom\\|killed process'", "note": "查看被OOM杀死的进程"},
+        {"command": "free -h && vmstat 1 3", "note": "确认当前内存和swap状况"},
+        {"command": "ps aux --sort=-%mem | head -15", "note": "列出占用内存最多的进程"},
+        {"command": "systemctl restart <可疑服务>", "note": "重启泄漏的服务，评估是否需要横向扩容"}
+      ],
+      "references": []
+    },
+    {
+      "id": "ssl_tls_error",
+      "title": "SSL/TLS 证书错误",
+      "description": "证书过期或握手失败，会导致HTTPS服务不可用。",
+      "keywords": ["certificate", "ssl", "tls", "handshake failure", "证书", "过期"],
+      "levels": ["WARNING", "ERROR"],
+      "steps": [
+        {"command": "openssl s_client -connect <域名>:443 -servername <域名> 2>/dev/null | openssl x509 -noout -dates", "note": "检查证书有效期"},
+        {"command": "certbot renew --dry-run", "note": "若用Let's Encrypt，尝试模拟续期"},
+        {"command": "nginx -t && systemctl reload nginx", "note": "更新证书后重载Web服务"}
+      ],
+      "references": []
+    },
+    {
+      "id": "slow_query_performance",
+      "title": "慢查询/接口响应慢",
+      "description": "检测到大量慢查询或接口响应时间异常升高。",
+      "keywords": ["slow query", "timeout exceeded", "响应慢", "slow request", "1850ms", "2000ms", "3000ms"],
+      "levels": ["WARNING", "ERROR"],
+      "steps": [
+        {"command": "tail -n 200 /var/log/mysql/slow.log", "note": "查看MySQL慢查询日志"},
+        {"command": "pt-query-digest /var/log/mysql/slow.log | head -80", "note": "用percona工具聚合慢查询（需安装）"},
+        {"command": "EXPLAIN <可疑SQL>", "note": "对Top SQL执行EXPLAIN分析索引"}
+      ],
+      "references": []
+    },
+    {
+      "id": "service_down_crash",
+      "title": "服务崩溃/异常重启/容器退出",
+      "description": "服务频繁重启或异常退出。",
+      "keywords": ["started in", "signal", "segfault", "panic", "exit status", "restarting", "container", "killed", "崩溃", "退出"],
+      "levels": ["ERROR", "CRITICAL"],
+      "steps": [
+        {"command": "journalctl -u <服务名> --no-pager -n 300", "note": "查看服务最近日志"},
+        {"command": "systemctl status <服务名> --no-pager", "note": "查看服务状态和重启次数"},
+        {"command": "coredumpctl list -r", "note": "若系统启用coredump，查看崩溃记录"}
+      ],
+      "references": []
+    },
+    {
+      "id": "high_cpu_load",
+      "title": "CPU/负载异常飙高",
+      "description": "系统CPU或负载异常。",
+      "keywords": ["cpu at", "load average", "98%", "99%", "high cpu", "cpu usage", "cpu高"],
+      "levels": ["WARNING", "CRITICAL"],
+      "steps": [
+        {"command": "uptime && top -bn1 | head -20", "note": "查看负载与最消耗CPU的进程"},
+        {"command": "pidstat -u 1 5", "note": "用sysstat查看进程CPU（需安装）"},
+        {"command": "perf top -p <PID>", "note": "分析热点函数（若已配置perf）"}
+      ],
+      "references": []
+    }
+  ]
+}
